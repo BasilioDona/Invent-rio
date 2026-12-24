@@ -131,11 +131,10 @@ input::placeholder,textarea::placeholder{text-transform:none}
         <input id="quick" placeholder="Entrada rápida: TK8605 AM0302 Yellow 5  (Enter)" aria-label="Entrada rápida de toner">
         <form id="fT" class="grid" autocomplete="off">
           <label>Referência<input name="ref" required></label>
+          <label>Cor<select name="cor"><option>Black</option><option>Cyan</option><option>Magenta</option><option>Yellow</option><option>Outra</option></select></label>
           <label class="full">IDs (uma ou várias)<textarea name="code" rows="3" autocapitalize="characters" spellcheck="false" placeholder="Uma por linha, ou separadas por espaço ou vírgula"></textarea></label>
           <button type="button" class="btn ghost full scan">📷 Ler IDs com a câmara</button>
-          <button type="button" class="btn ghost full shot">🖼️ Ler ID tirando uma foto</button>
           <label>Descrição (opcional)<input name="desc" placeholder="ex.: toner amarelo"></label>
-          <label>Cor<select name="cor"><option>Black</option><option>Cyan</option><option>Magenta</option><option>Yellow</option><option>Outra</option></select></label>
           <label>Quantidade por ID<input name="qtd" type="number" min="0" value="1" inputmode="numeric"></label>
           <label>Observações<input name="obs"></label>
           <button class="btn full">Adicionar toner</button>
@@ -148,7 +147,6 @@ input::placeholder,textarea::placeholder{text-transform:none}
           <label>Referência<input name="ref"></label>
           <label class="full">IDs (uma ou várias)<textarea name="code" rows="3" autocapitalize="characters" spellcheck="false" placeholder="Uma por linha, ou separadas por espaço ou vírgula"></textarea></label>
           <button type="button" class="btn ghost full scan">📷 Ler IDs com a câmara</button>
-          <button type="button" class="btn ghost full shot">🖼️ Ler ID tirando uma foto</button>
           <label>Equipamento / modelo<input name="equip"></label>
           <label>Quantidade por ID<input name="qtd" type="number" min="0" value="1" inputmode="numeric"></label>
           <label>Observações<input name="obs"></label>
@@ -194,10 +192,10 @@ input::placeholder,textarea::placeholder{text-transform:none}
 <dialog id="dlg"><form id="fE" method="dialog" class="grid">
   <h3 class="full">Editar registo</h3>
   <label>Referência<input name="ref"></label>
+  <label class="te">Cor<select name="cor"><option>Black</option><option>Cyan</option><option>Magenta</option><option>Yellow</option><option>Outra</option></select></label>
   <label>ID / código<input name="code"></label>
   <label class="pe">Nome / descrição<input name="nome"></label>
   <label class="pe">Equipamento<input name="equip"></label>
-  <label class="te">Cor<select name="cor"><option>Black</option><option>Cyan</option><option>Magenta</option><option>Yellow</option><option>Outra</option></select></label>
   <label>Quantidade<input name="qtd" type="number" min="0"></label>
   <label class="full">Observações<input name="obs"></label>
   <div class="full row"><button class="btn">Guardar</button><button class="btn ghost" type="button" id="eCancel">Cancelar</button></div>
@@ -207,7 +205,6 @@ input::placeholder,textarea::placeholder{text-transform:none}
   <p id="camLast">Coloque a etiqueta dentro da moldura</p>
   <button type="button" class="btn" id="camClose">Concluir</button>
 </dialog>
-<input type="file" id="shot" accept="image/*" capture="environment" hidden>
 <div id="toast" role="status"></div>
 <script>
 /* Inventário de Toneres e Peças — lógica. Funciona offline; dados em LocalStorage. */
@@ -410,43 +407,9 @@ async function openCam(target) {
     cam.showModal(); await video.play();
     loadOcr().then(() => { if (cam.open) $('#camLast').textContent = 'Coloque a etiqueta dentro da moldura'; }).catch(() => {});
     scanLoop(stream);
-  } catch (e) { stopCam(); toast(`Câmara bloqueada (${e.name}). Use «Ler ID tirando uma foto».`, true); }
+  } catch (e) { stopCam(); toast(`Câmara bloqueada (${e.name}). Abra a página por localhost ou https.`, true); }
 }
 function stopCam() { stream?.getTracks().forEach(t => t.stop()); stream = null; if (cam.open) cam.close(); }
-/* Alternativa: foto tirada pela câmara do telemóvel (não precisa de permissão no navegador) */
-const shot = $('#shot');
-$$('.shot').forEach(b => b.onclick = () => { if (!b.form.reportValidity()) return; scanTarget = b.form.code; audio = audio || new AudioContext(); shot.click(); });
-shot.onchange = async () => {
-  const file = shot.files[0]; shot.value = ''; if (!file) return;
-  const target = scanTarget;
-  $$('.shot').forEach(b => b.disabled = true); toast('A ler a foto…');
-  try {
-    const img = await createImageBitmap(file);
-    let id = '';
-    if ('BarcodeDetector' in window) {
-      const found = await new BarcodeDetector().detect(img);
-      if (found.length) id = up(found[0].rawValue).replace(/[\s,;|]+/g, '-');
-    }
-    if (!id) {
-      const worker = await loadOcr();
-      const k = 1600 / Math.max(img.width, img.height), w = img.width * k, h = img.height * k;
-      const cv = document.createElement('canvas'), c = cv.getContext('2d');
-      cv.width = cv.height = Math.ceil(Math.hypot(w, h));
-      for (const angle of ANGLES) {
-        c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = '#ccc'; c.fillRect(0, 0, cv.width, cv.height);
-        c.filter = 'grayscale(1) contrast(1.4)';
-        c.translate(cv.width / 2, cv.height / 2); c.rotate(angle * Math.PI / 180);
-        c.drawImage(img, -w / 2, -h / 2, w, h);
-        id = findId((await worker.recognize(cv)).data.text);
-        if (id) break;
-      }
-    }
-    scanTarget = target;
-    if (!id) toast('Não li a ID. Aproxime mais e endireite a etiqueta.', true);
-    else addScanned(id);
-  } catch (e) { toast('Falha na leitura. O primeiro uso precisa de internet.', true); }
-  $$('.shot').forEach(b => b.disabled = false);
-};
 $$('.scan').forEach(b => b.onclick = () => { if (b.form.reportValidity()) openCam(b.form.code); }); // exige referência / nome
 $('#camClose').onclick = stopCam;
 cam.addEventListener('close', () => stream?.getTracks().forEach(t => t.stop()));
@@ -482,9 +445,9 @@ function renderList() {
   $('#dupWarn').hidden = !dups.size;
   $('#dupWarn').textContent = `Atenção: ${dups.size} registo(s) repetido(s) (mesma referência, ID e cor) estão destacados. Edite ou elimine um deles.`;
   $('#tb').innerHTML = rows.length
-    ? `<thead><tr><th>Tipo</th><th>Referência</th><th>ID</th><th>Descrição / cor</th><th>Equipamento</th><th>Qtd</th><th></th></tr></thead><tbody>` +
-      rows.map(i => `<tr data-id="${i.id}" class="${dups.has(dupKey(i)) && i.code ? 'dup' : ''}"><td>${i.tipo === 'toner' ? 'Toner' : 'Imp./Peça'}</td><td>${esc(i.ref)}</td><td>${esc(i.code)}</td>
-      <td>${i.tipo === 'toner' ? chip(i.cor) + esc(i.cor) + (i.nome ? ' · ' + esc(i.nome) : '') : esc(i.nome)}</td><td>${esc(i.equip)}</td>
+    ? `<thead><tr><th>Tipo</th><th>Referência</th><th>Descrição / cor</th><th>ID</th><th>Equipamento</th><th>Qtd</th><th></th></tr></thead><tbody>` +
+      rows.map(i => `<tr data-id="${i.id}" class="${dups.has(dupKey(i)) && i.code ? 'dup' : ''}"><td>${i.tipo === 'toner' ? 'Toner' : 'Imp./Peça'}</td><td>${esc(i.ref)}</td>
+      <td>${i.tipo === 'toner' ? chip(i.cor) + esc(i.cor) + (i.nome ? ' · ' + esc(i.nome) : '') : esc(i.nome)}</td><td>${esc(i.code)}</td><td>${esc(i.equip)}</td>
       <td><span class="qty"><button data-a="dec" aria-label="Menos 1">−</button><input class="q" type="number" min="0" value="${i.qtd}" aria-label="Quantidade"><button data-a="inc" aria-label="Mais 1">+</button></span></td>
       <td><button class="ic" data-a="ed" aria-label="Editar">✎</button> <button class="ic del" data-a="del" aria-label="Eliminar">✕</button></td></tr>`).join('') + '</tbody>'
     : '<tr><td class="empty">Nenhum material encontrado. Adicione o primeiro acima.</td></tr>';
@@ -552,7 +515,7 @@ function reportHTML(inv) {
   let tRows = '', prev = null, acc = 0;
   const flush = () => { if (prev !== null) tRows += `<tr class="sub"><td colspan="3">Subtotal ${esc(prev)}</td><td class="n">${acc}</td></tr>`; };
   T.forEach(i => { if (i.ref !== prev) { flush(); prev = i.ref; acc = 0; } acc += i.qtd;
-    tRows += `<tr><td>${esc(i.ref)}</td><td>${esc(i.code)}</td><td><i class="chip" style="background:${CHIP[i.cor] || CHIP.Outra}"></i>${esc(i.cor)}</td><td class="n">${i.qtd}</td></tr>`; });
+    tRows += `<tr><td>${esc(i.ref)}</td><td><i class="chip" style="background:${CHIP[i.cor] || CHIP.Outra}"></i>${esc(i.cor)}</td><td>${esc(i.code)}</td><td class="n">${i.qtd}</td></tr>`; });
   flush();
   const pRows = P.map(i => `<tr><td>${esc(i.nome)}</td><td>${esc(i.ref)}</td><td>${esc(i.code)}</td><td>${esc(i.equip)}</td><td class="n">${i.qtd}</td></tr>`).join('');
   return `<header><h1>RELATÓRIO DE INVENTÁRIO DE MATERIAIS</h1></header>
@@ -560,7 +523,7 @@ function reportHTML(inv) {
   <div><b>Local:</b> ${esc(inv.local) || '—'}</div><div><b>Responsável:</b> ${esc(inv.resp) || '—'}</div></div>
   <h2>Resumo geral</h2>
   <div class="sum"><div><b>${s.un}</b>unidades</div><div><b>${s.toner}</b>toneres</div><div><b>${s.peca}</b>impressoras / peças</div><div><b>${s.refs}</b>referências</div></div>
-  <h2>Toneres</h2>${T.length ? `<table><thead><tr><th>Referência</th><th>ID</th><th>Cor</th><th class="n">Qtd</th></tr></thead><tbody>${tRows}</tbody></table>` : '<p>Sem toneres registados.</p>'}
+  <h2>Toneres</h2>${T.length ? `<table><thead><tr><th>Referência</th><th>Cor</th><th>ID</th><th class="n">Qtd</th></tr></thead><tbody>${tRows}</tbody></table>` : '<p>Sem toneres registados.</p>'}
   <h2>Impressoras / Peças</h2>${P.length ? `<table><thead><tr><th>Descrição</th><th>Referência</th><th>ID</th><th>Equipamento</th><th class="n">Qtd</th></tr></thead><tbody>${pRows}</tbody></table>` : '<p>Sem impressoras ou peças registadas.</p>'}
   <h2>Observações</h2><p>${esc(inv.obs).replace(/\n/g, '<br>') || '—'}</p>
   <div class="sig">Assinatura do responsável${inv.resp ? ': ' + esc(inv.resp) : ''}</div>
@@ -579,8 +542,8 @@ $('#bPrint').onclick = () => { renderReport(); window.print(); };
 $('#bHtml').onclick = () => { renderReport(); download(fname('html'), `<!DOCTYPE html><html lang="pt"><head><meta charset="utf-8"><title>Relatório de inventário</title><style>${REPORT_CSS}</style></head><body><div class="rp">${reportHTML(db.cur)}</div></body></html>`, 'text/html'); toast('Relatório guardado'); };
 $('#bCsv').onclick = () => {
   const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = [['Tipo', 'Referência', 'ID', 'Cor', 'Descrição', 'Equipamento', 'Quantidade', 'Observações']]
-    .concat(db.cur.items.map(i => [i.tipo === 'toner' ? 'Toner' : 'Impressora/Peça', i.ref, i.code, i.cor, i.nome, i.equip, i.qtd, i.obs]));
+  const rows = [['Tipo', 'Referência', 'Cor', 'ID', 'Descrição', 'Equipamento', 'Quantidade', 'Observações']]
+    .concat(db.cur.items.map(i => [i.tipo === 'toner' ? 'Toner' : 'Impressora/Peça', i.ref, i.cor, i.code, i.nome, i.equip, i.qtd, i.obs]));
   download(fname('csv'), '\ufeff' + rows.map(r => r.map(q).join(';')).join('\r\n'), 'text/csv;charset=utf-8'); toast('CSV exportado');
 };
 $('#bExp').onclick = () => { download(`backup-inventarios-${today()}.json`, JSON.stringify(db, null, 2), 'application/json'); toast('Backup exportado'); };
