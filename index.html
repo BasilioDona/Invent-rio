@@ -349,12 +349,12 @@ function loadOcr() {
 function grab(angle) {
   const vw = video.videoWidth, vh = video.videoHeight;
   const w = video.clientWidth / Math.max(video.clientWidth / vw, video.clientHeight / vh) * 0.6, h = w / 3;
-  canvas.width = 600; canvas.height = 320;
+  canvas.width = 400; canvas.height = 214; // imagem menor = leitura mais rápida
   const c = canvas.getContext('2d');
-  c.fillStyle = '#ccc'; c.fillRect(0, 0, 600, 320);
+  c.fillStyle = '#ccc'; c.fillRect(0, 0, 400, 214);
   c.filter = 'grayscale(1) contrast(1.4)';
-  c.translate(300, 160); c.rotate(angle * Math.PI / 180);
-  c.drawImage(video, (vw - w) / 2, (vh - h) / 2, w, h, -300, -100, 600, 200);
+  c.translate(200, 107); c.rotate(angle * Math.PI / 180);
+  c.drawImage(video, (vw - w) / 2, (vh - h) / 2, w, h, -200, -67, 400, 134);
   c.setTransform(1, 0, 0, 1, 0, 0);
   return canvas;
 }
@@ -391,17 +391,17 @@ async function scanLoop(session) {
       if (session !== stream) return;
       const id = findId(data.text);
       if (!id) turn++;                       // tenta outro ângulo
-      else if (data.confidence >= 80 || id === candidate) addScanned(id); // leitura segura entra logo
+      else if (data.confidence >= 65 || id === candidate) addScanned(id); // leitura segura entra logo
       else { candidate = id; $('#camLast').textContent = 'A confirmar ' + id + '…'; }
     }
   } catch (e) { $('#camLast').textContent = 'Falha na leitura. O primeiro uso precisa de internet.'; }
-  setTimeout(() => scanLoop(session), 100);
+  setTimeout(() => scanLoop(session), 20);
 }
 async function openCam(target) {
   try {
     audio = audio || new AudioContext();
     if ('BarcodeDetector' in window) detector = detector || new BarcodeDetector();
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 } } });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } } });
     scanTarget = target; video.srcObject = stream;
     $('#camLast').textContent = 'A preparar a leitura…'; candidate = '';
     cam.showModal(); await video.play();
@@ -410,6 +410,7 @@ async function openCam(target) {
   } catch (e) { stopCam(); toast(`Câmara bloqueada (${e.name}). Abra a página por localhost ou https.`, true); }
 }
 function stopCam() { stream?.getTracks().forEach(t => t.stop()); stream = null; if (cam.open) cam.close(); }
+setTimeout(() => loadOcr().catch(() => {}), 500); // prepara o leitor antes de abrir a câmara
 $$('.scan').forEach(b => b.onclick = () => { if (b.form.reportValidity()) openCam(b.form.code); }); // exige referência / nome
 $('#camClose').onclick = stopCam;
 cam.addEventListener('close', () => stream?.getTracks().forEach(t => t.stop()));
