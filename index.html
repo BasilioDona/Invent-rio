@@ -321,100 +321,276 @@ document.addEventListener('change', e => {
   if (e.target.name === 'ref' || e.target.name === 'code') e.target.value = e.target.value.toUpperCase();
 });
 
-/* ===== Leitura pela câmara ===== */
+/* ===== Leitura pela câmara (optimizada) ===== */
 const cam = $('#cam'), video = $('#video');
-let stream, scanTarget, detector, audio;
-function beep() {
-  navigator.vibrate?.(60);
-  if (!audio) return;
-  const o = audio.createOscillator(); o.frequency.value = 1200; o.connect(audio.destination);
-  o.start(); o.stop(audio.currentTime + 0.08);
-}
-/* Texto impresso (OCR). Formato esperado: 1 letra + 3 a 6 algarismos, ex.: G0680 */
-let ocr, candidate = '', turn = 0;
-const ANGLES = [0, 180, -15, 165, 15, 195];
+let stream = null, scanTarget = null, detector = null, audio = null;
+let ocrPromise = null, ocrWorker = null, scanTimer = null;
+let scanning = false, lastAccepted = '', lastAcceptedAt = 0;
+let candidate = '', candidateHits = 0, lastOcrAt = 0;
 const canvas = document.createElement('canvas');
-function loadOcr() {
-  return ocr || (ocr = new Promise((ok, fail) => {
-    const sc = document.createElement('script');
-    sc.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
-    sc.onload = ok; sc.onerror = fail; document.head.appendChild(sc);
-  }).then(async () => {
-    const w = await Tesseract.createWorker('eng');
-    await w.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', tessedit_pageseg_mode: '11' });
-    return w;
-  }).catch(e => { ocr = null; throw e; }));
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+function beep() {
+  navigator.vibrate?.(50);
+  if (!audio) return;
+  try {
+    const o = audio.createOscillator();
+    o.frequency.value = 1100;
+    o.connect(audio.destination);
+    o.start();
+    o.stop(audio.currentTime + 0.07);
+  } catch (_) {}
 }
-// recorta só a moldura, roda e devolve a imagem para o OCR
-function grab(angle) {
-  const vw = video.videoWidth, vh = video.videoHeight;
-  const w = video.clientWidth / Math.max(video.clientWidth / vw, video.clientHeight / vh) * 0.6, h = w / 3;
-  canvas.width = 400; canvas.height = 214; // imagem menor = leitura mais rápida
-  const c = canvas.getContext('2d');
-  c.fillStyle = '#ccc'; c.fillRect(0, 0, 400, 214);
-  c.filter = 'grayscale(1) contrast(1.4)';
-  c.translate(200, 107); c.rotate(angle * Math.PI / 180);
-  c.drawImage(video, (vw - w) / 2, (vh - h) / 2, w, h, -200, -67, 400, 134);
-  c.setTransform(1, 0, 0, 1, 0, 0);
-  return canvas;
+
+/* IDs válidos: uma letra seguida de 3 a 6 algarismos.
+   Corrigimos confusões comuns apenas na parte numérica. */
+function normalizeId(value) {
+  const raw = up(value).replace(/[^A-Z0-9]/g, '');
+  if (!raw) return '';
+  const first = raw[0];
+  if (!/[A-Z]/.test(first)) return '';
+  const tail = raw.slice(1).replace(/[OQ]/g, '0').replace(/[IL|]/g, '1')
+    .replace(/[S]/g, '5').replace(/[B]/g, '8').replace(/[Z]/g, '2')
+    .replace(/[G]/g, '6');
+  return /^[0-9]{3,6}$/.test(tail) ? first + tail : '';
 }
 function findId(text) {
-  for (const t of up(text).split(/\s+/)) {
-    if (!/^[A-Z][0-9OILSBZ]{3,6}$/.test(t)) continue;
-    const id = t[0] + t.slice(1).replace(/[OILSBZ]/g, c => ({ O: 0, I: 1, L: 1, S: 5, B: 8, Z: 2 })[c]);
-    return id;
+  const clean = up(text).replace(/[‐‑‒–—]/g, '-');
+  // Procura IDs mesmo quando o OCR os separa por espaços ou pontuação.
+  const chunks = clean.match(/[A-Z0-9][A-Z0-9\s._-]{2,14}/g) || [];
+  for (const chunk of chunks) {
+    const compact = chunk.replace(/[^A-Z0-9]/g, '');
+    for (let i = 0; i < compact.length; i++) {
+      const id = normalizeId(compact.slice(i, i + 7));
+      if (id) return id;
+    }
   }
   return '';
 }
-// grava logo no inventário, sem carregar em «Adicionar»
-function addScanned(code) {
-  const form = scanTarget.form, it = { ...form.base(), code, id: uid() };
-  if (db.cur.items.some(x => dupKey(x) === dupKey(it))) {
-    const msg = code + ' já está no inventário';
-    $('#camLast').textContent = msg; toast(msg); return;
-  }
-  db.cur.items.push(it); save(); renderAll(); beep();
-  const msg = `✓ ${code} adicionada (${db.cur.items.filter(i => i.tipo === it.tipo && i.ref === it.ref).length} nesta referência)`;
-  $('#camLast').textContent = msg; toast(msg);
-}
-async function scanLoop(session) {
-  if (!cam.open || session !== stream) return;
-  try {
-    const found = detector ? await detector.detect(video) : [];
-    if (session !== stream) return;
-    if (found.length) addScanned(up(found[0].rawValue).replace(/[\s,;|]+/g, '-'));
-    else {
-      const worker = await loadOcr();
-      if (session !== stream) return;
-      const angle = ANGLES[turn % ANGLES.length];
-      const { data } = await worker.recognize(grab(angle));
-      if (session !== stream) return;
-      const id = findId(data.text);
-      if (!id) turn++;                       // tenta outro ângulo
-      else if (data.confidence >= 65 || id === candidate) addScanned(id); // leitura segura entra logo
-      else { candidate = id; $('#camLast').textContent = 'A confirmar ' + id + '…'; }
+
+async function loadOcr() {
+  if (ocrWorker) return ocrWorker;
+  if (ocrPromise) return ocrPromise;
+  ocrPromise = (async () => {
+    if (!window.Tesseract) {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+        script.onload = resolve;
+        script.onerror = () => reject(new Error('Não foi possível carregar o OCR'));
+        document.head.appendChild(script);
+      });
     }
-  } catch (e) { $('#camLast').textContent = 'Falha na leitura. O primeiro uso precisa de internet.'; }
-  setTimeout(() => scanLoop(session), 20);
+    const worker = await Tesseract.createWorker('eng');
+    await worker.setParameters({
+      tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+      tessedit_pageseg_mode: '7',
+      preserve_interword_spaces: '0'
+    });
+    ocrWorker = worker;
+    return worker;
+  })().catch(err => {
+    ocrPromise = null;
+    throw err;
+  });
+  return ocrPromise;
 }
+
+/* Captura apenas a zona central da etiqueta e amplia para melhorar o OCR. */
+function grabFrame() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) return null;
+
+  // A moldura ocupa aproximadamente 70% da largura e 22% da altura.
+  const sw = Math.round(vw * 0.70);
+  const sh = Math.round(vh * 0.22);
+  const sx = Math.round((vw - sw) / 2);
+  const sy = Math.round((vh - sh) / 2);
+
+  canvas.width = 840;
+  canvas.height = 264;
+  ctx.filter = 'grayscale(1) contrast(1.8) brightness(1.08)';
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  ctx.filter = 'none';
+  return canvas;
+}
+
+function addScanned(code) {
+  if (!scanTarget?.form?.base) return;
+  const now = Date.now();
+  // Evita inserir novamente a mesma leitura em sequência.
+  if (code === lastAccepted && now - lastAcceptedAt < 1800) return;
+
+  const form = scanTarget.form;
+  const it = { ...form.base(), code, id: uid() };
+  if (db.cur.items.some(x => dupKey(x) === dupKey(it))) {
+    $('#camLast').textContent = code + ' já está no inventário. Aponte para outro ID.';
+    lastAccepted = code;
+    lastAcceptedAt = now;
+    candidate = '';
+    candidateHits = 0;
+    return;
+  }
+
+  db.cur.items.push(it);
+  save();
+  renderAll();
+  beep();
+
+  lastAccepted = code;
+  lastAcceptedAt = now;
+  candidate = '';
+  candidateHits = 0;
+  $('#camLast').textContent =
+    `✓ ${code} adicionada. Continue para o próximo ID.`;
+  toast(`${code} adicionada`);
+}
+
+/* Uma leitura de OCR só é aceite após confirmação em dois frames,
+   salvo quando a confiança do motor é muito elevada. */
+async function readWithOcr() {
+  const worker = await loadOcr();
+  const frame = grabFrame();
+  if (!frame) return;
+
+  const { data } = await worker.recognize(frame);
+  const id = findId(data.text);
+  if (!id) {
+    candidate = '';
+    candidateHits = 0;
+    $('#camLast').textContent = 'A procurar ID… mantenha a etiqueta dentro da moldura.';
+    return;
+  }
+
+  if (id === candidate) candidateHits++;
+  else {
+    candidate = id;
+    candidateHits = 1;
+  }
+
+  if (data.confidence >= 88 || candidateHits >= 2) {
+    addScanned(id);
+  } else {
+    $('#camLast').textContent = `A confirmar ${id}… mantenha a etiqueta imóvel.`;
+  }
+}
+
+async function scanLoop(session) {
+  if (!cam.open || session !== stream || scanning) return;
+  scanning = true;
+
+  try {
+    if (detector) {
+      const barcodes = await detector.detect(video);
+      if (session !== stream || !cam.open) return;
+      if (barcodes.length) {
+        const code = normalizeId(barcodes[0].rawValue) ||
+          up(barcodes[0].rawValue).replace(/[^A-Z0-9_-]/g, '');
+        if (code) addScanned(code);
+      } else if (Date.now() - lastOcrAt > 420) {
+        lastOcrAt = Date.now();
+        await readWithOcr();
+      }
+    } else if (Date.now() - lastOcrAt > 420) {
+      lastOcrAt = Date.now();
+      await readWithOcr();
+    }
+  } catch (err) {
+    if (session === stream && cam.open) {
+      $('#camLast').textContent = 'Não foi possível reconhecer esta imagem. Ajuste a luz e aproxime a etiqueta.';
+    }
+  } finally {
+    scanning = false;
+    if (cam.open && session === stream) {
+      scanTimer = setTimeout(() => scanLoop(session), 80);
+    }
+  }
+}
+
 async function openCam(target) {
   try {
-    audio = audio || new AudioContext();
-    if ('BarcodeDetector' in window) detector = detector || new BarcodeDetector();
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } } });
-    scanTarget = target; video.srcObject = stream;
-    $('#camLast').textContent = 'A preparar a leitura…'; candidate = '';
-    cam.showModal(); await video.play();
-    loadOcr().then(() => { if (cam.open) $('#camLast').textContent = 'Coloque a etiqueta dentro da moldura'; }).catch(() => {});
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Câmara indisponível. Abra a página em HTTPS ou localhost.');
+    }
+
+    audio = audio || (window.AudioContext ? new AudioContext() : null);
+    if (audio?.state === 'suspended') await audio.resume();
+
+    if ('BarcodeDetector' in window && !detector) {
+      try {
+        const supported = await BarcodeDetector.getSupportedFormats();
+        const formats = ['code_128', 'code_39', 'ean_13', 'ean_8', 'qr_code', 'data_matrix']
+          .filter(f => supported.includes(f));
+        if (formats.length) detector = new BarcodeDetector({ formats });
+      } catch (_) {
+        detector = null;
+      }
+    }
+
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      }
+    });
+
+    scanTarget = target;
+    candidate = '';
+    candidateHits = 0;
+    lastAccepted = '';
+    lastAcceptedAt = 0;
+    lastOcrAt = 0;
+    video.srcObject = stream;
+    $('#camLast').textContent = 'A preparar a câmara…';
+    cam.showModal();
+    await video.play();
+
+    // Pré-carrega o OCR sem bloquear a abertura da câmara.
+    loadOcr().then(() => {
+      if (cam.open && stream) {
+        $('#camLast').textContent = 'Câmara pronta. Coloque o ID dentro da moldura.';
+      }
+    }).catch(() => {
+      if (cam.open) $('#camLast').textContent = 'OCR indisponível. Verifique a ligação à internet.';
+    });
+
     scanLoop(stream);
-  } catch (e) { stopCam(); toast(`Câmara bloqueada (${e.name}). Abra a página por localhost ou https.`, true); }
+  } catch (err) {
+    stopCam();
+    toast(err.message || `Câmara bloqueada (${err.name}).`, true);
+  }
 }
-function stopCam() { stream?.getTracks().forEach(t => t.stop()); stream = null; if (cam.open) cam.close(); }
-setTimeout(() => loadOcr().catch(() => {}), 500); // prepara o leitor antes de abrir a câmara
-$$('.scan').forEach(b => b.onclick = () => { if (b.form.reportValidity()) openCam(b.form.code); }); // exige referência / nome
+
+function stopCam() {
+  clearTimeout(scanTimer);
+  scanning = false;
+  const active = stream;
+  stream = null;
+  active?.getTracks().forEach(track => track.stop());
+  video.pause();
+  video.srcObject = null;
+  if (cam.open) cam.close();
+}
+
+$$('.scan').forEach(button => {
+  button.onclick = () => {
+    if (button.form.reportValidity()) openCam(button.form.code);
+  };
+});
 $('#camClose').onclick = stopCam;
-cam.addEventListener('close', () => stream?.getTracks().forEach(t => t.stop()));
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopCam(); });
+cam.addEventListener('close', () => {
+  clearTimeout(scanTimer);
+  const active = stream;
+  stream = null;
+  active?.getTracks().forEach(track => track.stop());
+  video.srcObject = null;
+  scanning = false;
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopCam();
+});
 
 $$('.tabs button').forEach(b => b.onclick = () => {
   $$('.tabs button').forEach(x => x.classList.toggle('on', x === b));
